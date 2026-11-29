@@ -378,7 +378,8 @@ namespace MinimalFirewall
                 autoCleanUpOrphanedRulesSwitch.Checked = _appSettings.AutoCleanUpOrphanedRules;
                 wslOpenSnitchSwitch.Checked = _appSettings.WslOpenSnitchEnabled;
                 managePublishersButton.Enabled = true;
-                dnsRefreshNumericUpDown.Value = _appSettings.DnsRefreshIntervalMinutes > 0 ? _appSettings.DnsRefreshIntervalMinutes : 4;
+                dnsRefreshNumericUpDown.Value = Math.Clamp(_appSettings.DnsRefreshIntervalMinutes > 0 ? _appSettings.DnsRefreshIntervalMinutes : 4,
+                    dnsRefreshNumericUpDown.Minimum, dnsRefreshNumericUpDown.Maximum);
                 searchEngineComboBox.SelectedItem = searchEngineComboBox.Items.Contains(_appSettings.SearchEngine) ? _appSettings.SearchEngine : "Google";
                 RefreshServiceStatus();
             }
