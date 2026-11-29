@@ -120,7 +120,7 @@ internal static class UiChecks
             for (int i = 0; i < children.Length; i++)
             {
                 var child = children[i];
-                Assert(parent.ClientRectangle.Contains(child.Bounds), $"{child.Name} exceeds its service-card container.");
+                Assert(parent.ClientRectangle.Contains(child.Bounds), $"{child.Name} exceeds its container: {child.Bounds} versus {parent.ClientRectangle}.");
                 for (int j = i + 1; j < children.Length; j++)
                     Assert(!child.Bounds.IntersectsWith(children[j].Bounds), $"{child.Name} overlaps {children[j].Name}.");
                 if (child is Label label && label.Text.Length > 0)

@@ -80,6 +80,12 @@ namespace MinimalFirewall
                     }
                     control.Margin = new Padding(0, S(4), S(10), S(4));
                     row.Controls.Add(control);
+                    if (control is ComboBox combo)
+                    {
+                        void SizeComboRow() => row.MinimumSize = new Size(0, combo.PreferredHeight + combo.Margin.Vertical);
+                        combo.FontChanged += (_, _) => SizeComboRow();
+                        SizeComboRow();
+                    }
                 }
                 return row;
             }
@@ -129,20 +135,22 @@ namespace MinimalFirewall
                 Row(closeToTraySwitch),
                 Row(darkModeSwitch, autoThemeSwitch),
                 Row(showAppIconsSwitch),
+                Row(searchEngineLabel, searchEngineComboBox),
                 Row(autoRefreshLabel1, autoRefreshTextBox, autoRefreshLabel2));
 
             var monitoring = Card("Notifications & monitoring",
                 Row(popupsSwitch),
                 Row(auditAlertsSwitch),
                 Row(trafficMonitorSwitch),
-                Row(loggingSwitch));
+                Row(loggingSwitch),
+                Row(wslOpenSnitchSwitch));
 
             var protection = Card("Protection",
                 Row(autoAllowWhitelistedPublishersCheck),
                 Row(managePublishersButton),
                 Row(autoAllowSystemSignedAppsCheck),
                 Row(viewTrustedCertsButton),
-                Row(excludedFoldersButton),
+                Row(excludedFoldersButton, verifyAllowedAppsButton),
                 Row(label1, dnsRefreshNumericUpDown, themedLabel1));
 
             _installServiceButton.Click += async (_, _) => await ChangeServiceAsync(true);
@@ -160,6 +168,7 @@ namespace MinimalFirewall
                 Row(openAppDataButton));
 
             var maintenance = Card("Maintenance",
+                Row(autoCleanUpOrphanedRulesSwitch),
                 Row(cleanUpOrphanedRulesButton, openFirewallButton),
                 Caption("Cannot be undone"),
                 Row(deleteAllRulesButton, revertFirewallButton));
@@ -349,6 +358,9 @@ namespace MinimalFirewall
             }
 
             // Apply theme to dividers
+            searchEngineComboBox.FlatStyle = FlatStyle.Flat;
+            searchEngineComboBox.BackColor = Theme.Colors.Surface;
+            searchEngineComboBox.ForeColor = Theme.Colors.TextActive;
             dividerPanel1.BackColor = Theme.Colors.ControlDark;
             dividerPanel2.BackColor = Theme.Colors.ControlDark;
         }
