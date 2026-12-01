@@ -41,11 +41,39 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$p failed with exit code $LASTEXITCODE" }
           }
 
+      - name: Sign integration executable
+        env:
+          INTEGRATION_SIGNING_PFX: ${{ secrets.INTEGRATION_SIGNING_PFX }}
+          INTEGRATION_SIGNING_PASSWORD: ${{ secrets.INTEGRATION_SIGNING_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!$env:INTEGRATION_SIGNING_PFX -or !$env:INTEGRATION_SIGNING_PASSWORD) {
+            throw 'Integration signing secrets are required.'
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'integration-signing.pfx'
+          $certificate = $null
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:INTEGRATION_SIGNING_PFX))
+            $password = ConvertTo-SecureString $env:INTEGRATION_SIGNING_PASSWORD -AsPlainText -Force
+            $certificate = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My
+            Import-Certificate -FilePath scripts/MinimalFirewall.Integration.cer -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+            ./scripts/Sign-IntegrationBuild.ps1
+            ./tests/IntegrationSigningChecks.ps1
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+            $public = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path scripts/MinimalFirewall.Integration.cer).Path)
+            $root = "Cert:\CurrentUser\Root\$($public.Thumbprint)"
+            if (Test-Path $root) { Remove-Item $root -Force }
+            if ($certificate) { Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -DeleteKey -Force }
+          }
+
       - name: Upload exe
         uses: actions/upload-artifact@v4
         with:
           name: MinimalFirewall-${{ github.sha }}
-          path: artifacts/publish/MinimalFirewall.exe
+          path: |
+            artifacts/publish/MinimalFirewall.exe
+            artifacts/publish/MinimalFirewall.Integration.cer
           if-no-files-found: error
           retention-days: 90
 
@@ -59,7 +87,7 @@ jobs:
           gh release view integration-latest *> $null
           if ($LASTEXITCODE -eq 0) { gh release delete integration-latest --cleanup-tag --yes }
           $short = "$env:GITHUB_SHA".Substring(0, 7)
-          gh release create integration-latest artifacts/publish/MinimalFirewall.exe `
+          gh release create integration-latest artifacts/publish/MinimalFirewall.exe artifacts/publish/MinimalFirewall.Integration.cer `
             --target $env:GITHUB_SHA --prerelease `
             --title "Integration build ($short)" `
             --notes "Personal build of local/integration at $env:GITHUB_SHA (upstream plus all open PRs), Release x64, checks passed in run $env:GITHUB_RUN_ID. Not an official upstream release."

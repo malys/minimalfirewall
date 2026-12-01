@@ -46,3 +46,8 @@ if ((Test-Path -LiteralPath $target) -and !(Test-Path -LiteralPath "$target.old"
 Copy-Item -LiteralPath $published -Destination $target -Force
 Write-Host "Installed to $target (original kept as MinimalFirewall.exe.old)."
 '''
+
+[tasks.publish-signed]
+description = "Publish and sign the personal integration build with its local certificate"
+depends = ["publish"]
+run = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Sign-IntegrationBuild.ps1"

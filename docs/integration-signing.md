@@ -1,0 +1,11 @@
+Integration builds use a self-signed Authenticode certificate, shared between the local Windows certificate store and the GitHub Actions workflow on `local/integration`. This is a personal signing identity, not a publicly trusted publisher certificate.
+
+Run `mise run publish-signed` to publish and sign locally. The public certificate must already be explicitly trusted in your Windows user root store. The private key must exist in `Cert:\CurrentUser\My` and match `scripts/MinimalFirewall.Integration.cer`. The script checks the signer and requires a timestamp. It writes the executable and public certificate to `artifacts/publish/`.
+
+GitHub uses repository secrets `INTEGRATION_SIGNING_PFX` (base64-encoded password-protected PFX) and `INTEGRATION_SIGNING_PASSWORD`. The isolated runner temporarily imports the key and trusts the pinned public certificate, signs after checks pass, verifies the signature and rejection of a modified executable, then removes the imported key, root trust and temporary PFX. The public certificate is pinned in the repository and included in the release. Never commit a PFX or its password.
+
+Downloaded executables are signed but remain untrusted until you explicitly trust this certificate on the target PC. Verify its thumbprint against `scripts/MinimalFirewall.Integration.cer` obtained through a trusted channel before importing it. Windows does not grant public SmartScreen reputation to this self-signed identity. The local signing script does not install root or publisher trust. The GitHub workflow configures trust only on its temporary runner.
+
+Inspect a signature with `Get-AuthenticodeSignature ./MinimalFirewall.exe | Format-List Status,StatusMessage,SignerCertificate,TimeStamperCertificate`. Without configured trust, Windows may report `UnknownError` or `NotTrusted`; `HashMismatch` is a failure. The signing script requires `Valid` and fails closed otherwise.
+
+For rotation, create a new exportable code-signing certificate, replace the public certificate and both GitHub secrets together, then rebuild. Existing PCs need to trust the new public certificate explicitly. The current private key remains in the creator's Windows user certificate store; GitHub secrets cannot be read back as a backup.
