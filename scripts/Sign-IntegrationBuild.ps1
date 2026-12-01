@@ -3,6 +3,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security
 $publicPath = Join-Path $PSScriptRoot 'MinimalFirewall.Integration.cer'
 $public = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($publicPath)
 $certificate = Get-Item "Cert:\CurrentUser\My\$($public.Thumbprint)"
