@@ -42,6 +42,8 @@ jobs:
           }
 
       - name: Sign integration executable
+        shell: powershell
+        timeout-minutes: 3
         env:
           INTEGRATION_SIGNING_PFX: ${{ secrets.INTEGRATION_SIGNING_PFX }}
           INTEGRATION_SIGNING_PASSWORD: ${{ secrets.INTEGRATION_SIGNING_PASSWORD }}
@@ -55,14 +57,18 @@ jobs:
           try {
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:INTEGRATION_SIGNING_PFX))
             $password = ConvertTo-SecureString $env:INTEGRATION_SIGNING_PASSWORD -AsPlainText -Force
+            Write-Host 'Importing integration private key.'
             $certificate = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My
-            Import-Certificate -FilePath scripts/MinimalFirewall.Integration.cer -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+            Write-Host 'Trusting integration certificate on the temporary runner.'
+            Import-Certificate -FilePath scripts/MinimalFirewall.Integration.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+            Write-Host 'Signing and timestamping integration executable.'
             ./scripts/Sign-IntegrationBuild.ps1
+            Write-Host 'Checking signature and tamper rejection.'
             ./tests/IntegrationSigningChecks.ps1
           } finally {
             if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
             $public = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path scripts/MinimalFirewall.Integration.cer).Path)
-            $root = "Cert:\CurrentUser\Root\$($public.Thumbprint)"
+            $root = "Cert:\LocalMachine\Root\$($public.Thumbprint)"
             if (Test-Path $root) { Remove-Item $root -Force }
             if ($certificate) { Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -DeleteKey -Force }
           }
