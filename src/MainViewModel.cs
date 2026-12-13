@@ -1251,23 +1251,7 @@ namespace MinimalFirewall
                     newRule,
                     "Saving wildcard definition..."));
 
-            if (newRule.Action.StartsWith(
-                    "Allow",
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                var payload = new ApplyWildcardMatchPayload
-                {
-                    AppPath = pending.AppPath,
-                    ServiceName = pending.ServiceName,
-                    Rule = newRule
-                };
-
-                _backgroundTaskService.EnqueueTask(
-                    new FirewallTask(
-                        FirewallTaskType.ApplyWildcardMatch,
-                        payload,
-                        "Applying wildcard match..."));
-            }
+            _backgroundTaskService.EnqueueTask(new WildcardDecision(pending.ServiceEventId, newRule).ToTask(pending));
 
             PendingConnections.Remove(pending);
             DashboardActionProcessed?.Invoke(pending);
