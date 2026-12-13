@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -29,7 +30,7 @@ namespace MinimalFirewall
         private bool _isUnsignedApp;
         // Every alert carries the app name and icon so users can tell it apart from a look-alike window.
         private const string AppTitlePrefix = "Minimal Firewall - ";
-        private static readonly Lazy<Icon?> _appIcon = new(() => Environment.ProcessPath is string path ? Icon.ExtractAssociatedIcon(path) : null);
+        private static readonly Icon? AppIcon = LoadAppIcon();
         private ContextMenuStrip? _ignoreMenu;
 
 
@@ -40,12 +41,27 @@ namespace MinimalFirewall
         private bool _isDarkMode;
         private System.Windows.Forms.Timer? _allowDelayTimer;
 
+        private static Icon? LoadAppIcon()
+        {
+            try
+            {
+                using var stream = Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream("MinimalFirewall.logo.ico");
+                return stream == null ? null : new Icon(stream);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[WARN] Failed to load the alert icon: {ex.Message}");
+                return null;
+            }
+        }
+
         private void ApplyAppIdentity()
         {
-            ShowIcon = true;
-            if (_appIcon.Value is Icon icon)
+            ShowIcon = AppIcon != null;
+            if (AppIcon != null)
             {
-                Icon = icon;
+                Icon = AppIcon;
             }
         }
 
@@ -534,14 +550,32 @@ namespace MinimalFirewall
 
         private void SearchOnlineButton_Click(object? sender, EventArgs e)
         {
-            if (PendingConnection == null) return;
+            if (PendingConnection == null)
+            {
+                return;
+            }
+
             try
             {
-                Process.Start(new ProcessStartInfo(BuildSearchUrl(PendingConnection.AppPath, SearchEngine)) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(
+                    BuildSearchUrl(
+                        PendingConnection.AppPath,
+                        SearchEngine))
+                {
+                    UseShellExecute = true
+                });
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[WARN] NotifierForm.SearchOnlineButton_Click failed: {ex.Message}");
+                Debug.WriteLine(
+                    $"[WARN] NotifierForm could not open the web search: {ex.Message}");
+
+                Messenger.MessageBox(
+                    $"Could not open the web search.\r\n\r\n{ex.Message}",
+                    "Open link",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error,
+                    pIsDarkMode: _isDarkMode);
             }
         }
 
@@ -550,58 +584,48 @@ namespace MinimalFirewall
             try
             {
                 var details = new System.Text.StringBuilder();
-                if (PendingConnection == null && RuleChange != null)
+
+                if (PendingConnection != null)
                 {
-                    details.AppendLine($"Type: New Rule Detected");
-                    details.AppendLine($"Rule Name: {RuleChange.Name}");
-                    details.AppendLine($"Path: {RuleChange.ApplicationName}");
-                    details.AppendLine($"Publisher: {RuleChange.Publisher}");
-                }
-                else if (PendingConnection != null)
-                {
-                    details.AppendLine($"Type: Pending Connection");
+                    details.AppendLine("Type: Pending Connection");
                     details.AppendLine($"Application: {PendingConnection.FileName}");
-                    details.AppendLine($"Path: {PendingConnection.AppPath}");
-                    details.AppendLine($"PID: {PendingConnection.ProcessId}");
-                    if (!string.IsNullOrEmpty(PendingConnection.ProcessOwner))
+                    details.AppendLine($"Direction: {PendingConnection.Direction}");
+
+                    foreach (var (label, value) in BuildConnectionDetails(PendingConnection))
                     {
-                        details.AppendLine($"Owner: {PendingConnection.ProcessOwner}");
+                        details.AppendLine($"{label}: {value}");
+                    }
+                }
+                else if (RuleChange != null)
+                {
+                    details.AppendLine("Type: New Rule Detected");
+                    details.AppendLine($"Rule Name: {RuleChange.Name}");
+
+                    if (!string.IsNullOrWhiteSpace(RuleChange.ApplicationName))
+                    {
+                        details.AppendLine($"Path: {RuleChange.ApplicationName}");
                     }
 
-                    if (!string.IsNullOrEmpty(PendingConnection.ParentProcessId))
+                    if (!string.IsNullOrWhiteSpace(RuleChange.Publisher))
                     {
-                        string parentDisplay = string.IsNullOrEmpty(PendingConnection.ParentProcessName) ?
-                            PendingConnection.ParentProcessId : $"{PendingConnection.ParentProcessName} (PID: {PendingConnection.ParentProcessId})";
-                        details.AppendLine($"Parent Process: {parentDisplay}");
-                    }
-                    details.AppendLine($"Service: {PendingConnection.ServiceName}");
-                    details.AppendLine($"Direction: {PendingConnection.Direction}");
-                    if (!string.IsNullOrEmpty(PendingConnection.CommandLine))
-                    {
-                        details.AppendLine($"CMD: {PendingConnection.CommandLine}");
+                        details.AppendLine($"Publisher: {RuleChange.Publisher}");
                     }
                 }
-                // clipboard retry logic
-                for (int i = 0; i < 5; i++)
+
+                for (int attempt = 0; ; attempt++)
                 {
                     try
                     {
                         Clipboard.SetText(details.ToString());
                         break;
                     }
-                    catch (ExternalException)
+                    catch (ExternalException) when (attempt < 4)
                     {
-                        if (i == 4)
-                        {
-                            throw;
-                        }
-
                         await Task.Delay(50);
                     }
                 }
 
                 copyDetailsButton.Text = "Copied";
-
                 await Task.Delay(2000);
 
                 if (!IsDisposed && IsHandleCreated)
@@ -611,7 +635,8 @@ namespace MinimalFirewall
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[WARN] NotifierForm.copyDetailsButton_Click failed: {ex.Message}");
+                Debug.WriteLine(
+                    $"[WARN] NotifierForm.CopyDetailsButton_Click failed: {ex.Message}");
             }
         }
 

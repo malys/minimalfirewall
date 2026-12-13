@@ -31,6 +31,8 @@ namespace MinimalFirewall
         private readonly WildcardRuleService _wildcardRuleService = wildcardRuleService;
         private readonly FirewallDataService _dataService = dataService;
 
+        
+
         // Timer cleanup management
         private readonly ConcurrentDictionary<string, System.Threading.Timer> _temporaryRuleTimers = new();
         private bool _disposed;
@@ -706,13 +708,34 @@ namespace MinimalFirewall
 
             try
             {
-                string descriptionTag = $"{MFWConstants.WildcardDescriptionPrefix}{wildcard.FolderPath}]";
-                FirewallRuleService.DeleteRulesByDescription(descriptionTag);
-                activityLogger.LogChange("Wildcard Rules Deleted", $"Deleted rules for folder {wildcard.FolderPath}");
+                string description = GetWildcardDescription(wildcard);
+                List<string> deleted =
+                    FirewallRuleService.DeleteRulesByDescription(description);
+
+                // Compatibility with rules made by older versions.
+                if (deleted.Count == 0)
+                {
+                    string legacyDescription =
+                        $"{MFWConstants.WildcardDescriptionPrefix}" +
+                        $"{wildcard.FolderPath}]";
+
+                    deleted =
+                        FirewallRuleService.DeleteRulesByDescription(
+                            legacyDescription);
+                }
+
+                activityLogger.LogChange(
+                    "Wildcard Rules Deleted",
+                    $"Deleted {deleted.Count} generated rule(s) for " +
+                    $"{wildcard.FolderPath}");
             }
-            catch (COMException ex)
+            catch (Exception ex) when (
+                ex is COMException or InvalidOperationException)
             {
-                activityLogger.LogException($"DeleteRulesForWildcard for {wildcard.FolderPath}", ex);
+                activityLogger.LogException(
+                    $"DeleteRulesForWildcard for {wildcard.FolderPath}",
+                    ex);
+                throw;
             }
         }
 
@@ -796,45 +819,132 @@ namespace MinimalFirewall
 
         // Block rules take precedence over allow rules in Windows Firewall, so two
         // program-less block rules cut all traffic without touching the user's rules.
-        public bool IsBlockAllTrafficEnabled()
+        private static bool IsExpectedBlockAllRule(
+            string ruleName,
+            NET_FW_RULE_DIRECTION_ expectedDirection)
         {
-            var rule = FirewallRuleService.GetRuleByName(BlockAllOutboundRuleName);
-            if (rule == null)
-            {
-                return false;
-            }
+            INetFwRule2? rule = null;
 
             try
             {
-                return rule.Enabled;
+                rule = FirewallRuleService.GetRuleByName(ruleName);
+
+                return rule != null &&
+                       rule.Enabled &&
+                       rule.Direction == expectedDirection &&
+                       rule.Action == NET_FW_ACTION_.NET_FW_ACTION_BLOCK &&
+                       rule.Protocol == ProtocolTypes.Any.Value &&
+                       string.IsNullOrWhiteSpace(rule.ApplicationName) &&
+                       string.IsNullOrWhiteSpace(rule.serviceName);
+            }
+            catch (COMException)
+            {
+                return false;
             }
             finally
             {
-                Marshal.ReleaseComObject(rule);
+                if (rule != null)
+                {
+                    Marshal.ReleaseComObject(rule);
+                }
             }
+        }
+
+        public bool IsBlockAllTrafficEnabled()
+        {
+            return
+                IsExpectedBlockAllRule(
+                    BlockAllOutboundRuleName,
+                    NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_OUT) &&
+                IsExpectedBlockAllRule(
+                    BlockAllInboundRuleName,
+                    NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN);
         }
 
         public void SetBlockAllTraffic(bool enable)
         {
-            const string description = "Blocks all network traffic, including allowed programs, until turned off from the Minimal Firewall tray menu.";
-            ManageSystemRule(BlockAllOutboundRuleName, description, "", "", ProtocolTypes.Any.Value, "*", "*", enable,
-                NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_OUT, NET_FW_ACTION_.NET_FW_ACTION_BLOCK);
-            ManageSystemRule(BlockAllInboundRuleName, description, "", "", ProtocolTypes.Any.Value, "*", "*", enable,
-                NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN, NET_FW_ACTION_.NET_FW_ACTION_BLOCK);
+            const string description =
+                "Blocks all network traffic, including allowed programs, until " +
+                "turned off from the Minimal Firewall tray menu.";
 
-            // ManageSystemRule only logs failures: read the state back so the user is told when nothing changed.
+            ManageSystemRule(
+                BlockAllOutboundRuleName,
+                description,
+                "",
+                "",
+                ProtocolTypes.Any.Value,
+                "*",
+                "*",
+                enable,
+                NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_OUT,
+                NET_FW_ACTION_.NET_FW_ACTION_BLOCK);
+
+            ManageSystemRule(
+                BlockAllInboundRuleName,
+                description,
+                "",
+                "",
+                ProtocolTypes.Any.Value,
+                "*",
+                "*",
+                enable,
+                NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN,
+                NET_FW_ACTION_.NET_FW_ACTION_BLOCK);
+
             if (IsBlockAllTrafficEnabled() != enable)
             {
-                SafeShowMessageBox("Failed to change the Block All Traffic rules.\nCheck debug_log.txt for details.",
-                    "Block All Traffic", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (enable)
+                {
+                    // Do not leave a partial block-all configuration behind 
+                    ManageSystemRule(
+                        BlockAllOutboundRuleName,
+                        description,
+                        "",
+                        "",
+                        ProtocolTypes.Any.Value,
+                        "*",
+                        "*",
+                        false);
+
+                    ManageSystemRule(
+                        BlockAllInboundRuleName,
+                        description,
+                        "",
+                        "",
+                        ProtocolTypes.Any.Value,
+                        "*",
+                        "*",
+                        false);
+                }
+
+                SafeShowMessageBox(
+                    enable
+                        ? "Block All Traffic could not be fully enabled. Any partially " +
+                          "created Block All rules were removed.\nCheck debug_log.txt " +
+                          "for details."
+                        : "Block All Traffic could not be fully disabled. One of its " +
+                          "rules may still exist.\nCheck debug_log.txt for details.",
+                    "Block All Traffic",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+
                 return;
             }
 
-            activityLogger.LogChange("Block All Traffic", enable ? "Enabled" : "Disabled");
+            activityLogger.LogChange(
+                "Block All Traffic",
+                enable ? "Enabled" : "Disabled");
         }
 
         private static bool IsBlockAllRuleName(string name) =>
-            name == BlockAllOutboundRuleName || name == BlockAllInboundRuleName;
+            string.Equals(
+                name,
+                BlockAllOutboundRuleName,
+                StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(
+                name,
+                BlockAllInboundRuleName,
+                StringComparison.OrdinalIgnoreCase);
 
         private void ManageCryptoServiceRule(bool enable)
         {
@@ -1975,109 +2085,200 @@ namespace MinimalFirewall
             activityLogger.LogChange("Wildcard Definition Removed", rule.FolderPath);
         }
 
-        public void ApplyWildcardMatch(string appPath, string serviceName, WildcardRule rule)
+        public void ApplyWildcardMatch(
+            string appPath,
+            string serviceName,
+            WildcardRule rule)
         {
             FirewallRuntime.EnsurePolicyWriter();
-            if (!ParseActionString(rule.Action, out Actions parsedAction, out Directions parsedDirection))
+            if (rule == null ||
+                string.IsNullOrWhiteSpace(appPath) ||
+                !ParseActionString(
+                    rule.Action,
+                    out Actions action,
+                    out Directions directions))
             {
-                activityLogger.LogDebug($"[ApplyWildcardMatch] Invalid action string in wildcard rule for {rule.FolderPath}: {rule.Action}");
                 return;
             }
 
-            void createRule(string baseName, Directions dir, Actions act, int protocol, string? serviceNameToUse)
+            if (!ValidationUtility.ValidatePortString(
+                    rule.LocalPorts,
+                    out string localPortError))
             {
-                if (!ValidationUtility.ValidatePortString(rule.LocalPorts, out string localPortError))
+                activityLogger.LogDebug(
+                    $"[ApplyWildcardMatch] Invalid local ports " +
+                    $"'{rule.LocalPorts}': {localPortError}");
+                return;
+            }
+
+            if (!ValidationUtility.ValidatePortString(
+                    rule.RemotePorts,
+                    out string remotePortError))
+            {
+                activityLogger.LogDebug(
+                    $"[ApplyWildcardMatch] Invalid remote ports " +
+                    $"'{rule.RemotePorts}': {remotePortError}");
+                return;
+            }
+
+            if (!ValidationUtility.ValidateAddressString(
+                    rule.RemoteAddresses,
+                    out string remoteAddressError))
+            {
+                activityLogger.LogDebug(
+                    $"[ApplyWildcardMatch] Invalid remote addresses " +
+                    $"'{rule.RemoteAddresses}': {remoteAddressError}");
+                return;
+            }
+
+            appPath = PathResolver.NormalizePath(appPath);
+
+            string[] services = serviceName.Split(
+                [',', ' '],
+                StringSplitOptions.RemoveEmptyEntries |
+                StringSplitOptions.TrimEntries);
+
+            bool isServiceHost = Path.GetFileName(appPath).Equals(
+                "svchost.exe",
+                StringComparison.OrdinalIgnoreCase);
+
+            IEnumerable<string?> targets = services.Length > 0
+                ? services.Distinct(StringComparer.OrdinalIgnoreCase)
+                : isServiceHost
+                    ? ["*"]
+                    : [null];
+
+            foreach (string? targetService in targets)
+            {
+                string targetName =
+                    string.IsNullOrEmpty(targetService) ||
+                    targetService == "*"
+                        ? Path.GetFileNameWithoutExtension(appPath)
+                        : targetService;
+
+                if (directions.HasFlag(Directions.Incoming))
                 {
-                    activityLogger.LogDebug($"[ApplyWildcardMatch] Invalid LocalPorts '{rule.LocalPorts}' in wildcard for {rule.FolderPath}. Rule '{baseName}' not created. Error: {localPortError}");
-                    return;
-                }
-                if (!ValidationUtility.ValidatePortString(rule.RemotePorts, out string remotePortError))
-                {
-                    activityLogger.LogDebug($"[ApplyWildcardMatch] Invalid RemotePorts '{rule.RemotePorts}' in wildcard for {rule.FolderPath}. Rule '{baseName}' not created. Error: {remotePortError}");
-                    return;
-                }
-                if (!ValidationUtility.ValidateAddressString(rule.RemoteAddresses, out string remoteAddressError))
-                {
-                    activityLogger.LogDebug($"[ApplyWildcardMatch] Invalid RemoteAddresses '{rule.RemoteAddresses}' in wildcard for {rule.FolderPath}. Rule '{baseName}' not created. Error: {remoteAddressError}");
-                    return;
+                    CreateWildcardRulesForDirection(
+                        appPath,
+                        targetService,
+                        targetName,
+                        Directions.Incoming,
+                        action,
+                        rule);
                 }
 
-                // MFW prefix to protect wildcard generated rules
-                string safeName = baseName.StartsWith("MFW - ", StringComparison.OrdinalIgnoreCase) ? baseName : $"MFW - {baseName}";
+                if (directions.HasFlag(Directions.Outgoing))
+                {
+                    CreateWildcardRulesForDirection(
+                        appPath,
+                        targetService,
+                        targetName,
+                        Directions.Outgoing,
+                        action,
+                        rule);
+                }
+            }
+
+            activityLogger.LogChange(
+                "Wildcard Rule Applied",
+                $"{rule.Action} for {appPath}");
+        }
+
+        private void CreateWildcardRulesForDirection(
+    string appPath,
+    string? serviceName,
+    string targetName,
+    Directions direction,
+    Actions action,
+    WildcardRule wildcard)
+        {
+            string directionName =
+                direction == Directions.Incoming ? "In" : "Out";
+
+            bool unrestrictedPorts =
+                IsAny(wildcard.LocalPorts) &&
+                IsAny(wildcard.RemotePorts);
+
+            int[] protocols = wildcard.Protocol switch
+            {
+                256 when unrestrictedPorts => [256],
+                256 => [6, 17],
+                _ => [wildcard.Protocol]
+            };
+
+            foreach (int protocol in protocols)
+            {
+                string protocolName = protocol switch
+                {
+                    6 => "TCP",
+                    17 => "UDP",
+                    _ => "Any"
+                };
+
+                string actionName =
+                    action == Actions.Block ? "Block " : string.Empty;
+
+                string ruleName =
+                    $"MFW - {targetName} - {actionName}" +
+                    $"{directionName} - {protocolName}";
 
                 var vm = new AdvancedRuleViewModel
                 {
-                    Name = safeName,
+                    Name = ruleName,
+                    // Always keep the program: "*" maps to no service and would otherwise match every program.
                     ApplicationName = appPath,
-                    ServiceName = !string.IsNullOrEmpty(serviceNameToUse) ? serviceNameToUse : "",
-                    Direction = dir,
-                    Status = act == Actions.Allow ? "Allow" : "Block",
+                    ServiceName =
+                        string.IsNullOrEmpty(serviceName) ||
+                        serviceName == "*"
+                            ? string.Empty
+                            : serviceName,
+                    Direction = direction,
+                    Status = action == Actions.Allow ? "Allow" : "Block",
                     IsEnabled = true,
                     Grouping = MFWConstants.WildcardRuleGroup,
-                    Description = $"{MFWConstants.WildcardDescriptionPrefix}{rule.FolderPath}]",
+                    Description = GetWildcardDescription(wildcard),
                     Protocol = protocol,
-                    LocalPorts = (protocol == 6 || protocol == 17) ? (string.IsNullOrEmpty(rule.LocalPorts) ? "*" : rule.LocalPorts) : "*",
-                    RemotePorts = (protocol == 6 || protocol == 17) ? (string.IsNullOrEmpty(rule.RemotePorts) ? "*" : rule.RemotePorts) : "*",
+                    LocalPorts = protocol is 6 or 17
+                        ? NormalizeAny(wildcard.LocalPorts)
+                        : "*",
+                    RemotePorts = protocol is 6 or 17
+                        ? NormalizeAny(wildcard.RemotePorts)
+                        : "*",
                     LocalAddresses = "*",
-                    RemoteAddresses = string.IsNullOrEmpty(rule.RemoteAddresses) ? "*" : rule.RemoteAddresses,
+                    RemoteAddresses =
+                        NormalizeAny(wildcard.RemoteAddresses),
                     Profiles = "All",
                     Type = RuleType.Wildcard,
                     InterfaceTypes = "All",
-                    IcmpTypesAndCodes = ""
+                    IcmpTypesAndCodes = string.Empty
                 };
 
-                try
-                {
-                    CreateSingleAdvancedRule(vm, "All", "");
-                    activityLogger.LogDebug($"[ApplyWildcardMatch] Successfully created rule '{baseName}' from wildcard match.");
-                }
-                catch (Exception ex)
-                {
-                    activityLogger.LogException($"ApplyWildcardMatch-CreateRule-{baseName}", ex);
-                    if (FirewallRuntime.IsService) throw;
-                }
+                CreateSingleAdvancedRule(vm, "All", string.Empty);
             }
-
-            var serviceNames = serviceName.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries);
-            bool isSvcHost = Path.GetFileName(appPath).Equals("svchost.exe", StringComparison.OrdinalIgnoreCase);
-            string appNameBase = Path.GetFileNameWithoutExtension(appPath);
-
-            List<string?> servicesToCreateRulesFor;
-            if (serviceNames.Length > 0)
-            {
-                servicesToCreateRulesFor = [.. serviceNames];
-            }
-            else if (isSvcHost)
-            {
-                servicesToCreateRulesFor = ["*"];
-            }
-            else
-            {
-                servicesToCreateRulesFor = [null];
-            }
-
-            foreach (var sName in servicesToCreateRulesFor)
-            {
-                string ruleNameBase = string.IsNullOrEmpty(sName) ?
-                appNameBase : (sName == "*" ? appNameBase : sName);
-
-                if (rule.Protocol == ProtocolTypes.Any.Value)
-                {
-                    string actionStr = parsedAction == Actions.Allow ? "" : "Block ";
-                    ProcessTcpAndUdpRules(parsedDirection, (dir, proto, suffix) =>
-                    {
-                        string dirStr = dir == Directions.Incoming ? "In" : "Out";
-                        createRule($"{ruleNameBase} - {actionStr}{dirStr}{suffix}", dir, parsedAction, proto, sName);
-                    });
-                }
-                else
-                {
-                    ApplyRuleAction(ruleNameBase, rule.Action, (name, dir, act) => createRule(name, dir, act, rule.Protocol, sName));
-                }
-            }
-
-            activityLogger.LogChange("Wildcard Rule Applied", rule.Action + " for " + appPath);
         }
+
+        private static bool IsAny(string? value) =>
+    string.IsNullOrWhiteSpace(value) || value.Trim() == "*";
+
+        private static string NormalizeAny(string? value) =>
+            IsAny(value) ? "*" : value!.Trim();
+
+        private static string GetWildcardDescription(WildcardRule rule) =>
+            $"{MFWConstants.WildcardDescriptionPrefix}" +
+            $"{GetWildcardKey(rule)}]";
+
+        private static string GetWildcardKey(WildcardRule rule) =>
+            string.Join(
+                "|",
+                PathResolver.NormalizePath(rule.FolderPath),
+                string.IsNullOrWhiteSpace(rule.ExeName)
+                    ? "*"
+                    : rule.ExeName.Trim(),
+                rule.Action.Trim(),
+                rule.Protocol,
+                NormalizeAny(rule.LocalPorts),
+                NormalizeAny(rule.RemotePorts),
+                NormalizeAny(rule.RemoteAddresses));
 
         public async Task<List<string>> CleanUpOrphanedRulesAsync(CancellationToken token, IProgress<int>? progress = null)
         {

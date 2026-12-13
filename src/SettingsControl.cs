@@ -357,10 +357,11 @@ namespace MinimalFirewall
                 StyleButton(btn);
             }
 
-            // Apply theme to dividers
             searchEngineComboBox.FlatStyle = FlatStyle.Flat;
             searchEngineComboBox.BackColor = Theme.Colors.Surface;
             searchEngineComboBox.ForeColor = Theme.Colors.TextActive;
+
+            // Apply theme to dividers
             dividerPanel1.BackColor = Theme.Colors.ControlDark;
             dividerPanel2.BackColor = Theme.Colors.ControlDark;
         }
@@ -1048,17 +1049,28 @@ namespace MinimalFirewall
             }
         }
 
-        private void DnsRefreshNumericUpDown_ValueChanged(object sender, EventArgs e)
+        private void DnsRefreshNumericUpDown_ValueChanged(
+            object sender,
+            EventArgs e)
         {
             if (_loadingSettings) return;
-            SaveSettingsFromUI();
-            _appSettings.QueueSave();
+            int value = (int)dnsRefreshNumericUpDown.Value;
+
+            if (_appSettings != null &&
+                value != _appSettings.DnsRefreshIntervalMinutes)
+            {
+                _appSettings.DnsRefreshIntervalMinutes = value;
+                _appSettings.QueueSave();
+            }
         }
 
         private void SearchEngineComboBox_SelectedIndexChanged(object? sender, EventArgs e)
         {
-            SaveSettingsFromUI();
-            _appSettings.QueueSave();
+            if (!_loadingSettings && _appSettings != null &&
+                searchEngineComboBox.SelectedItem is string engine)
+            {
+                _appSettings.SearchEngine = engine;
+            }
         }
 
         private void Label1_Click(object sender, EventArgs e)
