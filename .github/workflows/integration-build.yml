@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v3
+      - uses: jdx/mise-action@v5
       # COM reference generation requires Windows and full-framework MSBuild.
       - uses: microsoft/setup-msbuild@v2
 
