@@ -454,6 +454,8 @@ namespace MinimalFirewall
                 Enabled = true;
                 notifyIcon.ContextMenuStrip!.Enabled = true;
             }
+        }
+
         // Guides the user through one missing prerequisite at a time; nothing is installed without them.
         private void ShowWslSetupStep(WslSetupStep step)
         {
