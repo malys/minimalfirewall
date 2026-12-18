@@ -520,7 +520,7 @@ namespace MinimalFirewall
             var payload = new ProcessPendingConnectionPayload { PendingConnection = pending, Decision = decision, Duration = duration };
             if (!_backgroundTaskService.EnqueueTask(new FirewallTask(FirewallTaskType.ProcessPendingConnection, payload))) return true;
             PendingConnections.Remove(pending);
-            DashboardActionProcessed?.Invoke(pending);
+            DashboardActionProcessed?.Invoke(pending, true);
             return true;
         }
         public void ProcessDashboardAction(PendingConnectionViewModel pending, string decision, bool trustPublisher = false)
@@ -599,19 +599,23 @@ namespace MinimalFirewall
             {
                 _eventListenerService.Stop();
 
-                // Clear pending notifications when unlocked. WSL questions do not depend on
-                // Lockdown and opensnitchd still waits for them, so they stay.
-                void clearWindowsPending()
+                // Also close open and queued popups; opensnitchd still waits for an answer to its questions.
+                void dismissPending()
                 {
-                    foreach (var p in PendingConnections.Where(p => !p.IsWsl).ToList()) PendingConnections.Remove(p);
+                    foreach (var pending in PendingConnections.ToList())
+                    {
+                        AnswerWslWithoutLockdown(pending, lockedDown: false);
+                        PendingConnections.Remove(pending);
+                        DashboardActionProcessed?.Invoke(pending, true);
+                    }
                 }
                 if (_uiContext != null)
                 {
-                    _uiContext.Post(_ => clearWindowsPending(), null);
+                    _uiContext.Post(_ => dismissPending(), null);
                 }
                 else
                 {
-                    clearWindowsPending();
+                    dismissPending();
                 }
             }
 
@@ -1096,7 +1100,17 @@ namespace MinimalFirewall
                 pending.WslReply!(wildcard.Action.StartsWith("Block", StringComparison.OrdinalIgnoreCase) ? "BlockOnce" : "AllowOnce", default);
                 return;
             }
+            if (AnswerWslWithoutLockdown(pending, IsLockedDown)) return;
             OnPendingConnectionDetected(pending);
+        }
+
+        // Without Lockdown everything without a block rule may connect, so opensnitchd gets an answer and the
+        // user no question. "Once" saves no rule: the program is asked about again when Lockdown is back on.
+        public static bool AnswerWslWithoutLockdown(PendingConnectionViewModel pending, bool lockedDown)
+        {
+            if (lockedDown || pending.WslReply == null) return false;
+            pending.WslReply("AllowOnce", default);
+            return true;
         }
 
         private void OnPendingConnectionDetected(PendingConnectionViewModel pending)
@@ -1130,6 +1144,7 @@ namespace MinimalFirewall
 
                 if (_eventListenerService.ShouldIgnoreNotification(pending.AppPath))
                 {
+                    pending.WslReply?.Invoke("Ignore", default);
                     _eventListenerService.ClearPendingNotification(pending.AppPath, pending.Direction);
                     return;
                 }
@@ -1220,7 +1235,7 @@ namespace MinimalFirewall
             {
                 // Wildcard folders are Windows paths; apply the decision to the WSL program only.
                 ProcessDashboardAction(pending, newRule.Action.StartsWith("Block", StringComparison.OrdinalIgnoreCase) ? "Block" : "Allow");
-                return;
+                return true;
             }
             if (FirewallRuntime.UsesService)
             {
