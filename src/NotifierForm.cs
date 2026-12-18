@@ -158,10 +158,10 @@ namespace MinimalFirewall
 
             if (pending.IsWsl)
             {
-                // opensnitchd holds the connection until a decision; Windows publisher and wildcard rules do not apply.
+                // opensnitchd holds the connection until a decision; Windows publisher rules do not apply.
+                createWildcardButton.Text = "Create wildcard rule...";
                 Text = "WSL Connection";
                 infoLabel.Text = $"WSL program waiting for a {pending.Direction} connection to {pending.RemoteAddress}:{pending.RemotePort}:";
-                createWildcardButton.Visible = false;
                 trustPublisherCheckBox.Visible = false;
             }
         }
@@ -510,6 +510,12 @@ namespace MinimalFirewall
 
         private void CreateWildcardButton_Click(object sender, EventArgs e)
         {
+            if (PendingConnection?.IsWsl == true)
+            {
+                // An address and port rule would be a Windows rule, which does not filter WSL programs.
+                SetRuleResult(NotifierResult.CreateWildcard);
+                return;
+            }
             if (_createRuleMenu == null)
             {
                 _createRuleMenu = new ContextMenuStrip(components);
