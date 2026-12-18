@@ -224,6 +224,8 @@ public class PendingConnectionViewModel
 
 public class WildcardRule
 {
+    internal const string IgnoreAction = "Ignore";
+
     public string FolderPath { get; set; } = string.Empty;
     public string ExeName { get; set; } = string.Empty;
     public string Action { get; set; } = string.Empty;
@@ -231,6 +233,12 @@ public class WildcardRule
     public string LocalPorts { get; set; } = "*";
     public string RemotePorts { get; set; } = "*";
     public string RemoteAddresses { get; set; } = "*";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? IgnoreUntil { get; set; }
+
+    [JsonIgnore]
+    internal bool IsIgnore => string.Equals(Action?.Trim(), IgnoreAction, StringComparison.OrdinalIgnoreCase);
 }
 
 [JsonSerializable(typeof(List<WildcardRule>))]
@@ -301,7 +309,7 @@ public enum FirewallTaskType
 
 public class FirewallTask
 {
-    internal TaskCompletionSource? Completion { get; set; }
+    internal TaskCompletionSource<bool>? Completion { get; set; }
     public FirewallTaskType TaskType { get; set; }
     public object Payload { get; set; }
     public string Description { get; set; }

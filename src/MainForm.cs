@@ -43,9 +43,11 @@ namespace MinimalFirewall
         private MainViewModel _mainViewModel = null!;
         private readonly Queue<PendingConnectionViewModel> _popupQueue = [];
         private volatile bool _isPopupVisible = false;
+        private PendingConnectionViewModel? _wildcardPopupConnection;
         private readonly System.Threading.Lock _popupLock = new();
 
         private readonly Queue<FirewallRuleChange> _rulePopupQueue = new();
+        private readonly Dictionary<string, DateTime> _ignoredRulePopups = new(StringComparer.OrdinalIgnoreCase);
         private volatile bool _isRulePopupVisible = false;
         private System.Threading.Timer? _autoRefreshTimer;
         private readonly Dictionary<string, System.Threading.Timer> _tabUnloadTimers = [];
@@ -938,6 +940,17 @@ namespace MinimalFirewall
                 SafeInvoke(DismissAllPopups);
             }
 
+            if (e.PropertyName == nameof(AppSettings.KeepNotificationsOnTop))
+            {
+                SafeInvoke(() =>
+                {
+                    foreach (var notifier in Application.OpenForms.OfType<NotifierForm>())
+                    {
+                        notifier.TopMost = _appSettings.KeepNotificationsOnTop;
+                    }
+                });
+            }
+
             if (e.PropertyName == nameof(AppSettings.DnsRefreshIntervalMinutes))
             {
                 _mainViewModel?.UpdateDnsTimerInterval();
@@ -1013,21 +1026,31 @@ namespace MinimalFirewall
                     return;
                 }
 
-                if (_isRulePopupVisible || _rulePopupQueue.Count == 0)
+                if (_isRulePopupVisible)
                 {
                     return;
                 }
 
-                _isRulePopupVisible = true;
+                while (_rulePopupQueue.TryDequeue(out var rule))
+                {
+                    if (_ignoredRulePopups.TryGetValue(RulePopupKey(rule), out DateTime deadline) &&
+                        deadline > DateTime.UtcNow)
+                    {
+                        continue;
+                    }
 
-                var rule = _rulePopupQueue.Dequeue();
-                bool isDark = IsDarkModeEnabled;
-                var notifier = new NotifierForm(rule, isDark);
-                notifier.FormClosed += RuleNotifier_FormClosed;
-                notifier.TopMost = true;
-                notifier.Show();
+                    _isRulePopupVisible = true;
+                    var notifier = new NotifierForm(rule, IsDarkModeEnabled);
+                    notifier.FormClosed += RuleNotifier_FormClosed;
+                    notifier.TopMost = _appSettings.KeepNotificationsOnTop;
+                    notifier.Show();
+                    break;
+                }
             }
         }
+
+        private static string RulePopupKey(FirewallRuleChange rule) =>
+            $"{rule.ApplicationName}\0{rule.Name}";
 
         private void RuleNotifier_FormClosed(object? sender, FormClosedEventArgs e)
         {
@@ -1060,7 +1083,18 @@ namespace MinimalFirewall
                         // User chose to Block: Disable for history and prevent app from recreating. 
                         _mainViewModel.DisableForeignRule(rule);
                     }
-                    // Ignore leaves in audit tab. 
+                    else if (result == NotifierForm.NotifierResult.Ignore && notifier.TemporaryDuration > TimeSpan.Zero)
+                    {
+                        DateTime now = DateTime.UtcNow;
+                        foreach (var expired in _ignoredRulePopups.Where(entry => entry.Value <= now).ToList())
+                        {
+                            _ignoredRulePopups.Remove(expired.Key);
+                        }
+
+                        _ignoredRulePopups[RulePopupKey(rule)] = notifier.TemporaryDuration == TimeSpan.MaxValue
+                            ? DateTime.MaxValue
+                            : now.Add(notifier.TemporaryDuration);
+                    }
                 }
 
                 lock (_popupLock)
@@ -1093,20 +1127,28 @@ namespace MinimalFirewall
                     return;
                 }
 
-                if (_isPopupVisible || _popupQueue.Count == 0)
+                if (_isPopupVisible)
                 {
                     return;
                 }
 
-                _isPopupVisible = true;
-                var pending = _popupQueue.Dequeue();
+                while (_popupQueue.TryDequeue(out var pending))
+                {
+                    if (_eventListenerService.ShouldIgnoreNotification(pending.AppPath))
+                    {
+                        _mainViewModel.PendingConnections.Remove(pending);
+                        _eventListenerService.ClearPendingNotification(pending.AppPath, pending.Direction);
+                        continue;
+                    }
 
-                bool isDark = IsDarkModeEnabled;
-                var notifier = new NotifierForm(pending, isDark);
-                notifier.SearchEngine = _appSettings.SearchEngine;
-                notifier.FormClosed += Notifier_FormClosed;
-                notifier.TopMost = true;
-                notifier.Show();
+                    _isPopupVisible = true;
+                    var notifier = new NotifierForm(pending, IsDarkModeEnabled);
+                    notifier.SearchEngine = _appSettings.SearchEngine;
+                    notifier.FormClosed += Notifier_FormClosed;
+                    notifier.TopMost = _appSettings.KeepNotificationsOnTop;
+                    notifier.Show();
+                    break;
+                }
             }
         }
 
@@ -1153,44 +1195,33 @@ namespace MinimalFirewall
                         }
                         BeginInvoke(new Action(ProcessNextPopup));
                     }));
+                    return;
                 }
-                else if (result == NotifierForm.NotifierResult.CreateWildcard)
-                {
-                    BeginInvoke(new Action(() =>
-                    {
-                        using var wildcardDialog = new WildcardCreatorForm(_wildcardRuleService, pending.AppPath, _appSettings);
-                        if (wildcardDialog.ShowDialog(this) == DialogResult.OK)
-                        {
-                            var newRule = wildcardDialog.NewRule;
-                            try { _mainViewModel.CreateWildcardRule(pending, newRule); }
-                            catch (Exception ex) { Messenger.MessageBox(ex.Message, "Wildcard decision failed", MessageBoxButtons.OK, MessageBoxIcon.Error); }
-                        }
 
-                        lock (_popupLock)
-                        {
-                            _isPopupVisible = false;
-                        }
-                        BeginInvoke(new Action(ProcessNextPopup));
-                    }));
+                if (result == NotifierForm.NotifierResult.CreateWildcard)
+                {
+                    _wildcardPopupConnection = pending;
+                    BeginInvoke(new Action(async () => await ProcessWildcardPopupAsync(pending)));
+                    return;
                 }
-                else
+
+                if (!FirewallRuntime.UsesService && result == NotifierForm.NotifierResult.Ignore && notifier.TemporaryDuration > TimeSpan.Zero)
+                {
+                    // Publish the snooze before the next queued popup can be shown.
+                    _actionsService.ProcessPendingConnection(pending, "Ignore", notifier.TemporaryDuration);
+                }
+                else if (result != NotifierForm.NotifierResult.Dismiss)
                 {
                     var payload = new ProcessPendingConnectionPayload
                     {
                         PendingConnection = pending,
                         Decision = result.ToString(),
-                        Duration = (result is NotifierForm.NotifierResult.TemporaryAllow or NotifierForm.NotifierResult.Ignore) ?
-                                   notifier.TemporaryDuration : default,
+                        Duration = result is NotifierForm.NotifierResult.TemporaryAllow or NotifierForm.NotifierResult.Ignore ? notifier.TemporaryDuration : default,
                         TrustPublisher = notifier.TrustPublisher
                     };
                     _backgroundTaskService.EnqueueTask(new FirewallTask(FirewallTaskType.ProcessPendingConnection, payload));
-
-                    lock (_popupLock)
-                    {
-                        _isPopupVisible = false;
-                    }
-                    BeginInvoke(new Action(ProcessNextPopup));
                 }
+                ContinuePopupQueue();
             }
             catch (Exception ex)
             {
@@ -1205,7 +1236,68 @@ namespace MinimalFirewall
             }
         }
 
-        private void OnDashboardActionProcessed(PendingConnectionViewModel processedConnection)
+        private async Task ProcessWildcardPopupAsync(PendingConnectionViewModel pending)
+        {
+            if (IsDisposed || Disposing)
+            {
+                return;
+            }
+
+            if (_wildcardPopupConnection != pending)
+            {
+                _eventListenerService.ClearPendingNotification(pending.AppPath, pending.Direction);
+                return;
+            }
+
+            try
+            {
+                using var wildcardDialog = new WildcardCreatorForm(_wildcardRuleService, pending.AppPath, _appSettings);
+                if (wildcardDialog.ShowDialog(this) != DialogResult.OK)
+                {
+                    _eventListenerService.ClearPendingNotification(pending.AppPath, pending.Direction);
+                    return;
+                }
+
+                var newRule = wildcardDialog.NewRule;
+                // Never turn the wildcard into a plain Allow decision: that would drop its protocol, port and address limits.
+                if (!await _mainViewModel.CreateWildcardRuleAsync(pending, newRule))
+                {
+                    _eventListenerService.ClearPendingNotification(pending.AppPath, pending.Direction);
+                    if (!IsDisposed && !Disposing)
+                    {
+                        MessageBox.Show(this, "Could not save or apply the wildcard rule.", "Wildcard rule not applied",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _eventListenerService.ClearPendingNotification(pending.AppPath, pending.Direction);
+                _activityLogger.LogException("ProcessWildcardPopupAsync", ex);
+            }
+            finally
+            {
+                if (_wildcardPopupConnection == pending)
+                {
+                    _wildcardPopupConnection = null;
+                    if (!IsDisposed && !Disposing)
+                    {
+                        ContinuePopupQueue();
+                    }
+                }
+            }
+        }
+
+        private void ContinuePopupQueue()
+        {
+            lock (_popupLock)
+            {
+                _isPopupVisible = false;
+            }
+            BeginInvoke(new Action(ProcessNextPopup));
+        }
+
+        private void OnDashboardActionProcessed(PendingConnectionViewModel processedConnection, bool dismissOnly)
         {
             SafeInvoke(() =>
             {
@@ -1226,7 +1318,7 @@ namespace MinimalFirewall
 
                     if (_isPopupVisible)
                     {
-                        var activeNotifier = Application.OpenForms.OfType<NotifierForm>().FirstOrDefault();
+                        var activeNotifier = Application.OpenForms.OfType<NotifierForm>().FirstOrDefault(n => n.PendingConnection != null);
                         if (activeNotifier != null)
                         {
                             var pendingInPopup = activeNotifier.PendingConnection;
@@ -1246,7 +1338,7 @@ namespace MinimalFirewall
                         notifierToClose.FormClosed -= Notifier_FormClosed;
                         _isPopupVisible = false;
                     }
-                    notifierToClose.Result = NotifierForm.NotifierResult.Ignore;
+                    notifierToClose.Result = dismissOnly ? NotifierForm.NotifierResult.Dismiss : NotifierForm.NotifierResult.Ignore;
                     notifierToClose.Close();
                     if (processedConnection.ServiceEventId != Guid.Empty) BeginInvoke(new Action(ProcessNextPopup));
                 }
@@ -2024,6 +2116,7 @@ namespace MinimalFirewall
                 _popupQueue.Clear();
                 _rulePopupQueue.Clear();
 
+                _wildcardPopupConnection = null;
                 _isPopupVisible = false;
                 _isRulePopupVisible = false;
             }
