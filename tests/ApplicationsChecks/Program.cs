@@ -28,6 +28,7 @@ internal static class Program
         }
         RuleWatcherChecks.Run();
         PopupChecks.Run();
+        DashboardChecks.Run();
         ColumnChecks.Run();
 
         static void Check(bool condition, string message)

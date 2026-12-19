@@ -24,6 +24,9 @@ namespace MinimalFirewall
         private BindingSource _bindingSource = null!;
         private DashboardOverview _overview = null!;
         private readonly string _layoutSettingsPath = ConfigPathManager.GetConfigPath("dashboard_layout.json");
+        private PendingConnectionViewModel? _detailsSource;
+        private bool _refreshing;
+        private bool _refreshWhenShown;
 
         public DashboardControl()
         {
@@ -130,7 +133,19 @@ namespace MinimalFirewall
 
         private async void DashboardDataGridView_SelectionChanged(object? sender, EventArgs e)
         {
+            // A refresh clears and restores the selection; only its final state matters.
+            if (_refreshing)
+            {
+                return;
+            }
+
             var pending = GetSelectedPendingConnection();
+            if (pending == _detailsSource)
+            {
+                return;
+            }
+
+            _detailsSource = pending;
             if (pending == null)
             {
                 detailsRichTextBox?.Clear();
@@ -311,6 +326,15 @@ namespace MinimalFirewall
             }
         }
 
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (Visible && _refreshWhenShown)
+            {
+                LoadDashboardItems();
+            }
+        }
+
         private void LoadDashboardItems()
         {
             if (dashboardDataGridView == null || dashboardDataGridView.IsDisposed)
@@ -318,6 +342,16 @@ namespace MinimalFirewall
                 return;
             }
 
+            // In the tray or on another tab, one refresh when the Dashboard is shown replaces one per alert.
+            _refreshWhenShown = !Visible;
+            if (_refreshWhenShown)
+            {
+                return;
+            }
+
+            // The grid rows may already point past the changed list, so use the remembered selection.
+            var selected = _detailsSource;
+            _refreshing = true;
             dashboardDataGridView.SuspendLayout();
 
             try
@@ -329,7 +363,16 @@ namespace MinimalFirewall
             {
                 dashboardDataGridView.ResumeLayout(true);
                 dashboardDataGridView.Invalidate();
+                _refreshing = false;
             }
+
+            // Keep the selected connection when others arrive or leave.
+            int index = selected == null ? -1 : _viewModel.PendingConnections.IndexOf(selected);
+            if (index >= 0 && index != _bindingSource.Position)
+            {
+                _bindingSource.Position = index;
+            }
+            DashboardDataGridView_SelectionChanged(this, EventArgs.Empty);
         }
 
         private void NormalizeDashboardColumns()
