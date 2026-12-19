@@ -1,16 +1,39 @@
 <h1>
-  Minimal Firewall
+  Minimal Firewall — working fork
   <a href="https://github.com/deminimis/minimalfirewall">
     <img src="https://github.com/deminimis/minimalfirewall/blob/main/assets/logo1.png" alt="Logo" width="100" height="100">
   </a>
 </h1>
 
+This is [malys's working fork](https://github.com/malys/minimalfirewall) of [Minimal Firewall by deminimis](https://github.com/deminimis/minimalfirewall). The original project provides the Windows Firewall frontend; this fork brings together development features and fixes for testing and daily use.
+
+**The default branch is `local/integration`.** It combines the changes listed below. These changes may still be under review upstream; this branch and its builds are not official upstream releases.
+
+- **Try this fork:** download the [latest integration prerelease](https://github.com/malys/minimalfirewall/releases/tag/integration-latest). It is rebuilt when `local/integration` changes. See [integration signing](docs/integration-signing.md) for the fork's signing certificate and verification instructions.
+- **Use the official release:** visit [deminimis/minimalfirewall](https://github.com/deminimis/minimalfirewall/releases). The WinGet package below installs the official project, not this fork.
+
+## Features added in this fork
+
+- **Applications view:** group rules by executable, search by name or path, filter applications, inspect individual rules and reported blocked attempts, and allow, block, or edit rules from one place. See [Applications behavior and scope](docs/applications-view.md).
+- **Dashboard overview:** see a compact summary of firewall state and pending activity above the connection list.
+- **Live Connections tools:** filter connections, refresh on demand, inspect connection and process properties, and mark closed connections.
+- **More useful connection alerts:** inspect executable description, product, company, user, parent process, command line, and remote endpoint when available. Search online explicitly with Google, Bing, or DuckDuckGo, also from Applications.
+- **Scoped popup decisions:** allow local-network access only, create a rule for the blocked address and port, or choose how long to ignore repeated alerts. Permanent allowance of an unsigned application asks for confirmation.
+- **Tray actions and shortcuts:** allow an application from the tray, use global hotkeys, or block all traffic from the tray menu.
+- **Policy checks and cleanup:** verify allowed applications for file changes on demand, optionally clean up orphaned rules at startup, and monitor the Secure Profile setting.
+- **Optional Windows service:** keep monitoring and policy tasks running without an open UI, with per-session interfaces and shared policy storage. Portable elevated operation remains available. See [service installation and recovery](docs/service-session-architecture.md).
+- **WSL 2 filtering through OpenSnitch:** decide per Linux program, manage WSL applications and rules alongside Windows entries, inspect WSL live connections, and create wildcard rules from alerts. Setup guidance shows the next missing prerequisite. This currently requires OpenSnitch **1.5.x** in the **default WSL distro**; unknown programs prompt while Lockdown Mode is on. See [WSL setup and limitations](docs/wsl-opensnitch.md).
+- **UI and integration fixes:** persistent column preferences, layouts that keep controls accessible at larger text sizes, and fixes for shutdown, rule matching, wildcard limits, and service memory use.
+
+The sections below describe the underlying application, its core features, and how to build it. [Screenshots of the fork](#screenshots) show several additions in action.
+
+## About Minimal Firewall
 
 Minimal Firewall enhances the built-in Windows Firewall to block all unknown network connections by default, giving you complete control. It prompts you for action when an application tries to connect, allowing you to mitigate malware, stop unwanted telemetry, and prevent data leaks. With Minimal Firewall, no application "phones home" without your explicit permission.
 
 Unlike most other Firewall programs, Minimal Firewall acts as a frontend, avoiding enlarging your computer's attack surface by playing around with lower levels of the WFP. Minimal Firewall also has an audit feature to examine new rules added to Windows Firewall. When you use a WFP app, it acts as a filter on top of Windows Firewall. The problem is that Microsoft sets varying levels of importance to its firewall rules (e.g. those changed in group  policy editor or related to Windows Defender may have higher importance). So if the filter and Windows Firewall rules conflict, it's not clear which one supercedes the other. Minimal Firewall avoids this by working directly with Windows Firewall without having to shut off this key part of your Windows security. 
 
-### 💾 Download the latest version [here](https://github.com/deminimis/minimalfirewall/releases)
+### 💾 Download the official upstream version [here](https://github.com/deminimis/minimalfirewall/releases)
 <br>
 or install with <b>Winget</b> (<i>may be a version behind while waiting to be approved</i>: <pre><code>winget install Deminimis.MinimalFirewall</code></pre>
 </br>
@@ -79,10 +102,35 @@ Minimal Firewall offers a secure and integrated approach by managing the native 
 
 ## Screenshots
 
-![dashboard](https://github.com/deminimis/minimalfirewall/blob/main/assets/dashboard1.png)
-![rulees](https://github.com/deminimis/minimalfirewall/blob/main/assets/rules.png)
-![lighttheme](https://github.com/deminimis/minimalfirewall/blob/main/assets/lighttheme.png)
-![dashboard and poup](https://github.com/deminimis/minimalfirewall/blob/main/assets/dashboard2.png)
+These captures show the fork's controls with synthetic demonstration data, not real connection history. Some show individual controls rather than the full application window.
+
+### Applications
+
+Search executables and inspect their rules and reported blocked attempts.
+
+![Applications view in dark theme with demonstration applications](docs/screenshots/issue-176/applications-dark.png)
+
+### Dashboard overview
+
+![Dashboard with the overview summary and demonstration connections](docs/screenshots/fork/dashboard-overview.png)
+
+### Live Connections
+
+![Live Connections with filters and demonstration connections](docs/screenshots/fork/live-connections.png)
+
+### Connection alerts
+
+Create an endpoint rule directly from a blocked-connection alert.
+
+![Connection alert offering a rule for the blocked address and port](docs/screenshots/fork/endpoint-popup.png)
+
+### WSL setup
+
+![Guided setup for missing OpenSnitch prerequisites](docs/screenshots/fork/wsl-setup.png)
+
+### WSL rules
+
+![Rules view containing demonstration Windows and WSL rules](docs/screenshots/fork/wsl-rules.png)
 
 
 
@@ -99,7 +147,7 @@ Minimal Firewall offers a secure and integrated approach by managing the native 
   
 3. **Does this work with other antivirus or security software?**
 
-   - Yes. Minimal Firewall is designed to be compatible with other security products. It does not install any kernel drivers or low-level services. It exclusively uses the official `NetFwTypeLib` COM library, which is the standard Microsoft API for managing the built-in Windows Firewall. This prevents the types of conflicts that can occur with firewalls that use their own filtering drivers.
+   - Minimal Firewall manages Windows rules through the official `NetFwTypeLib` COM library and installs no custom Windows kernel driver. The optional Windows service runs monitoring and policy tasks. Optional per-program WSL filtering uses OpenSnitch inside Linux; see its setup requirements above.
 
 4. **Can I filter programs running inside WSL?**
 
@@ -113,9 +161,9 @@ Minimal Firewall offers a secure and integrated approach by managing the native 
 
 By leveraging the battle-tested Windows Defender Firewall, Minimal Firewall avoids reinventing the wheel. It uses documented Microsoft APIs to ensure stability and security.
 
-- **No Service Required:** Creates persistent Windows Firewall rules, eliminating the need for its own background service.
+- **Optional Service:** Native Windows Firewall rules persist without the application. Install the service for background monitoring and policy tasks without an open UI, or keep an elevated portable instance running.
     
-- **No Network Activity:** The application itself makes no network connections. No telemetry, no update checks, no "phoning home."
+- **No Telemetry:** Domain rules require DNS resolution, and certificate checks can contact certificate authorities when automatic trust is enabled. Search online opens the selected search engine only when clicked.
     
 - **Auditing:** Allows you to see if other applications silently add or change rules in the Windows Firewall.
     
@@ -201,4 +249,4 @@ _____
 
 ## License
 
-Minimal Firewall is licensed under the GNU Affero General Public License v3 (AGPL v3). For commercial or proprietary licensing, please contact me.
+Minimal Firewall is licensed under the GNU Affero General Public License v3 (AGPL v3). The original project's credits and license remain applicable to this fork. For commercial or proprietary licensing of the original project, contact the upstream author.
