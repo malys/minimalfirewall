@@ -61,7 +61,11 @@ namespace MinimalFirewall
         private Icon? _defaultTrayIcon;
         private Icon? _unlockedTrayIcon;
         private Icon? _alertTrayIcon;
-        private bool _isRefreshingData = false;
+        private TaskCompletionSource? _refreshCompletion;
+        private bool IsRefreshingData => _refreshCompletion != null;
+        private bool _isInitializing = true;
+        private CancellationToken? _windowRulesLoad;
+        private bool IsLoadingWindowRules => _windowRulesLoad is { IsCancellationRequested: false };
         private bool _isSentryServiceStarted = false;
         private readonly bool _startMinimized;
         private long _serviceRevision = -1;
@@ -568,8 +572,6 @@ namespace MinimalFirewall
             SetupAppIcons();
             if (!_startMinimized)
             {
-                await DisplayCurrentTabData();
-
                 ShowInTaskbar = true;
 
                 _fadeTimer?.Dispose();
@@ -594,6 +596,11 @@ namespace MinimalFirewall
             if (_appSettings.AutoCleanUpOrphanedRules)
             {
                 _ = CleanUpOrphanedRulesOnStartupAsync();
+            }
+            if (!_actionsService.RepairLegacyUwpRulesOnStartup())
+            {
+                notifyIcon?.ShowBalloonTip(5000, "UWP firewall rules",
+                    "Some older UWP rules could not be repaired. Review them in Windows Firewall.", ToolTipIcon.Warning);
             }
             if (_appSettings.StartOnSystemStartup)
             {
@@ -651,6 +658,11 @@ namespace MinimalFirewall
             settingsControl1.LoadSettingsToUI();
             SetupAutoRefreshTimer();
             UpdateIconColumnVisibility();
+            _isInitializing = false;
+            if (Visible)
+            {
+                await RefreshWindowDataAsync();
+            }
         }
 
         private void FadeTimer_Tick(object? sender, EventArgs e)
@@ -869,7 +881,10 @@ namespace MinimalFirewall
         private void UpdateIconColumnVisibility()
         {
             rulesControl1.UpdateIconColumnVisibility();
-            applicationsControl1.RefreshApplications();
+            if (!_isInitializing && Visible && mainTabControl.SelectedTab == applicationsTabPage)
+            {
+                applicationsControl1.RefreshApplications();
+            }
             dashboardControl1.SetIconColumnVisibility(_appSettings.ShowAppIcons);
             liveConnectionsControl1.UpdateIconColumnVisibility();
         }
@@ -1607,6 +1622,7 @@ namespace MinimalFirewall
 
         private async void ShowWindow(object? sender, EventArgs e)
         {
+            bool restoring = !Visible || WindowState == FormWindowState.Minimized;
             Opacity = 1;
             ShowInTaskbar = true;
 
@@ -1623,8 +1639,10 @@ namespace MinimalFirewall
             }
 
             SetupAutoRefreshTimer();
-            await DisplayCurrentTabData();
-            await RefreshRulesListAsync();
+            if (restoring && !_isInitializing)
+            {
+                await RefreshWindowDataAsync();
+            }
         }
 
         private void ExitApplication(object? sender, EventArgs e)
@@ -1721,20 +1739,12 @@ namespace MinimalFirewall
 
             _dataService.ClearCaches();
             _iconService.ClearCache();
-            await Task.Run(() =>
-            {
-                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true);
-                GC.WaitForPendingFinalizers();
-                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
-                {
-                    SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, -1, -1);
-                }
-            });
+            await Task.Run(() => CollectMemory("Tray hide", trimWorkingSet: true));
         }
         #endregion
 
         #region Tab Loading and Filtering
-        private async Task DisplayCurrentTabData()
+        private async Task DisplayCurrentTabData(bool useLoadedRules = false)
         {
             if (mainTabControl is null)
             {
@@ -1760,11 +1770,18 @@ namespace MinimalFirewall
                     case "dashboardTabPage":
                         break;
                     case "rulesTabPage":
-                        await ForceDataRefreshAsync(true);
+                        if (useLoadedRules)
+                        {
+                            await rulesControl1.OnTabSelectedAsync();
+                        }
+                        else
+                        {
+                            await ForceDataRefreshAsync(true);
+                        }
                         break;
                     case "applicationsTabPage":
-                        // The view only needs the MFW rule list: reuse it when loaded, and never force a UWP rescan.
-                        if (_mainViewModel.ApplicationRules.Count > 0)
+                        // A successfully loaded snapshot can also be empty.
+                        if (useLoadedRules || _mainViewModel.ApplicationRules.Count > 0)
                         {
                             applicationsControl1.RefreshApplications();
                         }
@@ -1782,6 +1799,7 @@ namespace MinimalFirewall
                             _firewallSentryService.Start();
                             _isSentryServiceStarted = true;
                         }
+                        auditControl1.ApplySearchFilter();
                         await ScanForSystemChangesAsync(true);
                         break;
                     case "groupsTabPage":
@@ -1794,12 +1812,12 @@ namespace MinimalFirewall
                 }
             }
             catch (OperationCanceledException) { }
-            ResumeLayout(true);
+            finally { ResumeLayout(true); }
         }
 
         public async Task ForceDataRefreshAsync(bool forceUwpScan = false, bool showStatus = true, StatusForm? statusFormInstance = null)
         {
-            if (_isRefreshingData)
+            if (IsRefreshingData || IsLoadingWindowRules)
             {
                 return;
             }
@@ -1809,7 +1827,7 @@ namespace MinimalFirewall
             StatusForm? statusForm = null;
             try
             {
-                _isRefreshingData = true;
+                _refreshCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 statusForm = statusFormInstance;
                 if (showStatus && statusForm == null && Visible)
                 {
@@ -1821,15 +1839,20 @@ namespace MinimalFirewall
                 UpdateUIForRefresh();
                 _iconService.ClearCache();
 
-                await rulesControl1.RefreshDataAsync(forceUwpScan, progress, token);
-                applicationsControl1.RefreshApplications();
+                await _mainViewModel.RefreshRulesDataAsync(token, progress);
 
-                if (token.IsCancellationRequested)
+                if (Visible && mainTabControl.SelectedTab == rulesTabPage)
                 {
-                    _mainViewModel.ClearRulesData();
-                    GC.Collect();
-                    return;
+                    await rulesControl1.OnTabSelectedAsync();
                 }
+                else if (Visible && mainTabControl.SelectedTab == applicationsTabPage)
+                {
+                    applicationsControl1.RefreshApplications();
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                CollectMemory("Canceled rule refresh");
             }
             finally
             {
@@ -1837,23 +1860,43 @@ namespace MinimalFirewall
                 {
                     statusForm.Close();
                 }
-                _isRefreshingData = false;
-                UpdateUIAfterRefresh();
+                CompleteDataRefresh();
             }
         }
 
 
-        private async Task RefreshRulesListAsync()
+        private async Task RefreshWindowDataAsync()
         {
+            if (mainTabControl.SelectedTab == systemChangesTabPage)
+            {
+                // Audit refreshes its own baseline and should not also enumerate the rules grid's data.
+                await DisplayCurrentTabData();
+                return;
+            }
+
+            var token = ResetScanToken();
+            _windowRulesLoad = token;
             try
             {
-                await rulesControl1.RefreshDataAsync();
-                if (Visible)
+                await _mainViewModel.RefreshRulesDataAsync(token);
+                if (_refreshCompletion is { } previousRefresh)
                 {
-                    await DisplayCurrentTabData();
+                    await previousRefresh.Task.WaitAsync(token);
                 }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            finally
+            {
+                if (_windowRulesLoad == token)
+                {
+                    _windowRulesLoad = null;
+                }
+            }
+
+            if (!token.IsCancellationRequested && Visible && !IsDisposed)
+            {
+                await DisplayCurrentTabData(useLoadedRules: true);
+            }
         }
 
         private void UpdateUIForRefresh()
@@ -1866,8 +1909,12 @@ namespace MinimalFirewall
             });
         }
 
-        private void UpdateUIAfterRefresh()
+        private void CompleteDataRefresh(bool updateUi = true)
         {
+            var completion = _refreshCompletion;
+            _refreshCompletion = null;
+            completion?.SetResult();
+            if (!updateUi) return;
             SafeInvoke(() =>
             {
                 rescanButton.Text = "";
@@ -1886,9 +1933,8 @@ namespace MinimalFirewall
             StatusForm? statusForm = null;
             try
             {
-                if (showStatusWindow && Visible)
+                if (showStatusWindow && Visible && _auditStatusForm == null)
                 {
-                    _auditStatusForm?.Close();
                     var scanStatus = new StatusForm("Scanning for system changes...", _appSettings);
                     statusForm = _auditStatusForm = scanStatus;
                     progress = new Progress<int>(p =>
@@ -1911,8 +1957,19 @@ namespace MinimalFirewall
             }
             finally
             {
-                if (statusForm?.IsDisposed == false) statusForm.Close();
-                if (ReferenceEquals(_auditStatusForm, statusForm)) _auditStatusForm = null;
+                if (token.IsCancellationRequested)
+                {
+                    CollectMemory("Canceled Audit view scan");
+                }
+                if (statusForm?.IsDisposed == false)
+                {
+                    statusForm.Close();
+                }
+
+                if (_auditStatusForm == statusForm)
+                {
+                    _auditStatusForm = null;
+                }
             }
         }
 
@@ -1926,7 +1983,7 @@ namespace MinimalFirewall
                 return;
             }
 
-            if (_isRefreshingData)
+            if (IsRefreshingData || IsLoadingWindowRules)
             {
                 return;
             }
@@ -1936,7 +1993,7 @@ namespace MinimalFirewall
             StatusForm? statusForm = null;
             try
             {
-                _isRefreshingData = true;
+                _refreshCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 statusForm = statusFormInstance;
                 if (showStatus && statusForm == null && Visible)
                 {
@@ -1959,8 +2016,7 @@ namespace MinimalFirewall
                 {
                     statusForm.Close();
                 }
-                _isRefreshingData = false;
-                if (showStatus) UpdateUIAfterRefresh();
+                CompleteDataRefresh(updateUi: showStatus);
             }
         }
 
@@ -1997,7 +2053,10 @@ namespace MinimalFirewall
                 _tabUnloadTimers.Remove(selectedTab.Name);
             }
 
-            await DisplayCurrentTabData();
+            if (Visible && !_isInitializing && !IsLoadingWindowRules)
+            {
+                await DisplayCurrentTabData();
+            }
         }
 
         private void MainTabControl_Deselecting(object sender, TabControlCancelEventArgs e)
@@ -2007,7 +2066,10 @@ namespace MinimalFirewall
                 return;
             }
 
-            _scanCts?.Cancel();
+            if (!IsLoadingWindowRules)
+            {
+                _scanCts?.Cancel();
+            }
 
             string[] tabsToUnload = ["rulesTabPage", "systemChangesTabPage", "groupsTabPage", "liveConnectionsTabPage", "wildcardRulesTabPage"];
             if (tabsToUnload.Contains(e.TabPage.Name))
@@ -2103,6 +2165,11 @@ namespace MinimalFirewall
 
         private async void RescanButton_Click(object? sender, EventArgs e)
         {
+            if (_isInitializing || IsLoadingWindowRules)
+            {
+                return;
+            }
+
             if (mainTabControl.SelectedTab != null)
             {
                 _activityLogger.LogDebug($"Rescan triggered for tab: {mainTabControl.SelectedTab.Text}");
@@ -2237,7 +2304,7 @@ namespace MinimalFirewall
             }
             else if (button.Name == "rescanButton")
             {
-                if (_isRefreshingData)
+                if (IsRefreshingData)
                 {
                     TextRenderer.DrawText(e.Graphics, "...", button.Font, button.ClientRectangle, button.ForeColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                     return;
@@ -2261,6 +2328,52 @@ namespace MinimalFirewall
         #endregion
 
         #region Helpers
+
+        private void CollectMemory(string reason, bool trimWorkingSet = false)
+        {
+            bool profile = _activityLogger.IsEnabled;
+            using var process = profile || trimWorkingSet ? Process.GetCurrentProcess() : null;
+            long workingSetBefore = profile ? process!.WorkingSet64 : 0;
+            long managedBefore = profile ? GC.GetTotalMemory(false) : 0;
+            var elapsed = Stopwatch.StartNew();
+            double finalizerMilliseconds = 0;
+            if (trimWorkingSet)
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true);
+            }
+            else
+            {
+                GC.Collect();
+            }
+
+            double gcMilliseconds = elapsed.Elapsed.TotalMilliseconds;
+            if (trimWorkingSet)
+            {
+                elapsed.Restart();
+                GC.WaitForPendingFinalizers();
+                finalizerMilliseconds = elapsed.Elapsed.TotalMilliseconds;
+            }
+
+            string trimResult = "";
+            process?.Refresh();
+            long workingSetAfterGc = profile ? process!.WorkingSet64 : 0;
+            if (trimWorkingSet && OperatingSystem.IsWindows())
+            {
+                elapsed.Restart();
+                bool trimmed = SetProcessWorkingSetSize(process!.Handle, -1, -1);
+                trimResult = $"; finalizers: {finalizerMilliseconds:F1} ms; " +
+                    $"working-set trim: {elapsed.Elapsed.TotalMilliseconds:F1} ms, success={trimmed}";
+            }
+
+            if (profile)
+            {
+                process!.Refresh();
+                _activityLogger.LogDebug($"[Memory] {reason}: forced GC: {gcMilliseconds:F1} ms; " +
+                    $"managed: {managedBefore / 1024:N0} -> {GC.GetTotalMemory(false) / 1024:N0} KiB; " +
+                    $"working set (before, after GC/finalizers, final): {workingSetBefore / 1024:N0}, " +
+                    $"{workingSetAfterGc / 1024:N0}, {process.WorkingSet64 / 1024:N0} KiB{trimResult}");
+            }
+        }
 
         private CancellationToken ResetScanToken()
         {
