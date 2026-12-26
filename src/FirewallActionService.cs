@@ -1243,6 +1243,7 @@ namespace MinimalFirewall
             if (pending.WslReply != null)
             {
                 pending.WslReply(decision, duration);
+                if (decision == "Ignore") eventListenerService.IgnoreNotificationsForApp(pending.AppPath, duration);
                 return;
             }
             FirewallRuntime.EnsurePolicyWriter();

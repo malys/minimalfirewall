@@ -140,9 +140,9 @@ namespace MinimalFirewall
             _rulesLoaded = true;
         }
 
-        public WslOpenSnitchBridge? WslBridge { get; set; }
+        public WslBridges? WslBridges { get; set; }
 
-        // Replaces the WSL rows after the bridge reported a rule change.
+        // Replaces the WSL rows after a bridge reported a rule change.
         public void MergeWslRules()
         {
             // Otherwise WSL rows alone would make unloaded lists look loaded (the bridge reports its
@@ -152,11 +152,21 @@ namespace MinimalFirewall
             ApplicationRules = [.. ApplicationRules.Where(r => !r.IsWsl), .. GetWslRules()];
         }
 
-        private IEnumerable<AggregatedRuleViewModel> GetWslRules()
+        // Nobody waits for the answer to a question of a stopped bridge, and its entry would hide the next question.
+        public void RemoveUnansweredWslConnections()
         {
-            var bridge = WslBridge;
-            if (bridge == null) return [];
+            foreach (var pending in PendingConnections.Where(p => p.IsWsl && WslBridges?.ForPath(p.AppPath) is not { IsRunning: true }).ToList())
+            {
+                PendingConnections.Remove(pending);
+                DashboardActionProcessed?.Invoke(pending, true);
+            }
+        }
 
+        private IEnumerable<AggregatedRuleViewModel> GetWslRules() =>
+            WslBridges?.All.SelectMany(GetWslRules) ?? [];
+
+        private static IEnumerable<AggregatedRuleViewModel> GetWslRules(WslOpenSnitchBridge bridge)
+        {
             return bridge.GetRules().Select(r =>
             {
                 bool isPath = r.Operand == "process.path";
@@ -183,6 +193,7 @@ namespace MinimalFirewall
                     Description = isPath ? $"OpenSnitch rule {r.Name}" : $"OpenSnitch rule {r.Name}: {r.Operand} {r.Data}",
                     Attributes = $"WSL ({bridge.Distro})",
                     WslRuleName = r.Name,
+                    WslDistro = bridge.Distro,
                 };
             });
         }
@@ -262,32 +273,32 @@ namespace MinimalFirewall
         // WSL 2 sockets live in the VM's Linux kernel, so the Windows tables never list them.
         private async Task<List<TcpConnectionViewModel>> GetWslConnectionsAsync(CancellationToken token)
         {
-            var bridge = WslBridge;
-            if (bridge == null) return [];
+            if (WslBridges is not { All.Count: > 0 } bridges) return [];
 
-            List<WslConnection> rows;
+            List<(string Distro, WslConnection Connection)> rows;
             try
             {
-                rows = await bridge.GetConnectionsAsync(token);
+                rows = WslOpenSnitchBridge.MergeConnections(await Task.WhenAll(
+                    bridges.All.Select(async b => (b.Distro, await b.GetConnectionsAsync(token)))));
             }
             catch (OperationCanceledException)
             {
                 return [];
             }
 
-            string attributes = $"WSL ({bridge.Distro})";
-            return [.. rows.Select(r =>
+            return [.. rows.Select(row =>
             {
+                var (distro, r) = row;
                 bool known = r.ProcessPath.Length > 0;
                 bool isUdp = r.Protocol.StartsWith("udp", StringComparison.Ordinal);
-                var row = new Firewall.Traffic.TcpTrafficTracker.TcpTrafficRow(
+                var traffic = new Firewall.Traffic.TcpTrafficTracker.TcpTrafficRow(
                     new System.Net.IPEndPoint(r.LocalAddress, r.LocalPort), new System.Net.IPEndPoint(r.RemoteAddress, r.RemotePort),
                     r.ProcessId, isUdp ? 0 : WslOpenSnitchBridge.ToWindowsTcpState(r.State), isUdp);
-                // No inode: closing socket (TIME_WAIT). Inode without a distro process: WSL's own service
-                // outside the distro's PID namespace (DNS tunneling on 10.255.255.254:53, time sync on 323).
+                // No inode: closing socket (TIME_WAIT). Inode without a process: WSL's own service (DNS tunneling on
+                // 10.255.255.254:53, time sync on 323) or a distro that is not filtered.
                 string name = known ? Path.GetFileName(r.ProcessPath) : r.HasSocketInode ? "(WSL system)" : "(no process)";
-                var info = (name, known ? bridge.ToWindowsPath(r.ProcessPath) : string.Empty, string.Empty);
-                return new TcpConnectionViewModel(row, info, _backgroundTaskService) { Attributes = attributes, WslUserId = r.UserId };
+                var info = (name, known ? WslOpenSnitchBridge.ToWindowsPath(distro, r.ProcessPath) : string.Empty, string.Empty);
+                return new TcpConnectionViewModel(traffic, info, _backgroundTaskService) { Attributes = known ? $"WSL ({distro})" : "WSL", WslUserId = r.UserId };
             })];
         }
 
@@ -876,19 +887,15 @@ namespace MinimalFirewall
             }
         }
 
+        // False when opensnitchd did not get the change; the bridge refreshes the row.
+        public bool ApplyWslRuleChange(AggregatedRuleViewModel item, string action)
+        {
+            FirewallActionsService.ParseActionString(action, out Actions wslAction, out _);
+            return WslBridges?.Find(item.WslDistro)?.SetAction(item.WslRuleName, wslAction == Actions.Allow) == true;
+        }
+
         public void ApplyRuleChange(AggregatedRuleViewModel item, string action)
         {
-            if (item.IsWsl)
-            {
-                // OpenSnitch filters outbound connections only; the bridge refreshes the row.
-                FirewallActionsService.ParseActionString(action, out Actions wslAction, out Directions wslDirection);
-                if (wslDirection.HasFlag(Directions.Outgoing))
-                {
-                    WslBridge?.SetAction(item.WslRuleName, wslAction == Actions.Allow);
-                }
-                return;
-            }
-
             var firstRule = item.UnderlyingRules.FirstOrDefault();
             if (firstRule == null || firstRule.HasDomainTag)
             {
@@ -964,10 +971,11 @@ namespace MinimalFirewall
         }
 
         // OpenSnitch rules live in WSL: delete them through the bridge, not Windows Firewall.
-        public void DeleteWslRule(AggregatedRuleViewModel rule)
+        public bool DeleteWslRule(AggregatedRuleViewModel rule)
         {
-            WslBridge?.Delete(rule.WslRuleName);
+            if (WslBridges?.Find(rule.WslDistro)?.Delete(rule.WslRuleName) != true) return false;
             AllAggregatedRules.RemoveAll(r => r == rule);
+            return true;
         }
 
         

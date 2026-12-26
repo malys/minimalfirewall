@@ -708,6 +708,8 @@ public sealed class ApplicationsControl : UserControl
         _selectedFileExists = entry != null && File.Exists(entry.AppPath);
     }
 
+    private static bool IsWsl(ApplicationEntry entry) => entry.Attempts.Any(a => a.IsWsl) || entry.Rules.Any(r => r.IsWsl);
+
     private void UpdateActions()
     {
         bool hasApplication = !_busy && SelectedApplication != null;
@@ -850,8 +852,8 @@ public sealed class ApplicationsControl : UserControl
             {
                 message = "OpenSnitch filters outbound connections only. Choose outbound or both directions.";
             }
-            else if (_viewModel?.WslBridge?.ToLinuxPath(entry.AppPath) is not { } linuxPath
-                || !_viewModel.WslBridge.SetProgramAction(linuxPath, action == "Allow"))
+            else if (_viewModel?.WslBridges?.ForPath(entry.AppPath) is not { } bridge
+                || !bridge.SetProgramAction(bridge.ToLinuxPath(entry.AppPath)!, action == "Allow"))
             {
                 message = "WSL filtering is not running, so the OpenSnitch rule was not changed. Turn on \"Filter WSL programs (OpenSnitch)\" in Settings.";
             }
