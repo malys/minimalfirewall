@@ -321,7 +321,7 @@ namespace MinimalFirewall
             liveConnectionsControl1.Initialize(_mainViewModel.TrafficMonitorViewModel, _appSettings, _iconService, _backgroundTaskService, _actionsService);
             liveConnectionsControl1.RefreshRequested += LiveConnectionsControl_RefreshRequested;
 
-            settingsControl1.Initialize(_appSettings, _startupService, _whitelistService, _actionsService, _activityLogger, _mainViewModel, appImageList, "Version " + Assembly.GetExecutingAssembly().GetName()?.Version?.ToString(3));
+            settingsControl1.Initialize(_appSettings, _startupService, _whitelistService, _actionsService, _activityLogger, _mainViewModel, appImageList, "Version " + Application.ProductVersion);
 
             _wslBridges = new WslBridges(msg => _activityLogger.LogDebug(msg));
             _wslBridges.ConnectionAsked += _mainViewModel.AddWslPendingConnection;
@@ -691,7 +691,7 @@ namespace MinimalFirewall
                 FirewallRuntime.Client?.Start();
             }
 
-            string versionInfo = "Version " + Assembly.GetExecutingAssembly().GetName()?.Version?.ToString(3);
+            string versionInfo = "Version " + Application.ProductVersion;
             _activityLogger.LogDebug("Application Started: " + versionInfo);
             settingsControl1.LoadSettingsToUI();
             SetupAutoRefreshTimer();

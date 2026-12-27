@@ -1,0 +1,18 @@
+<Project>
+	<!-- Fork only: shows the latest upstream release plus "-malys". Upstream does not always update the version in the project file. -->
+	<Target Name="SetForkVersion" BeforeTargets="GetAssemblyVersion">
+		<Exec Command="git describe --tags --abbrev=0 --match &quot;v[0-9]*&quot; --exclude &quot;*-malys*&quot;" WorkingDirectory="$(MSBuildThisFileDirectory)"
+			  ConsoleToMSBuild="true" StandardOutputImportance="low" ContinueOnError="true">
+			<Output TaskParameter="ConsoleOutput" PropertyName="UpstreamTag" />
+			<Output TaskParameter="ExitCode" PropertyName="UpstreamTagExitCode" />
+		</Exec>
+		<PropertyGroup Condition="'$(UpstreamTagExitCode)' == '0'">
+			<AssemblyVersion>$(UpstreamTag.TrimStart('v')).0</AssemblyVersion>
+			<FileVersion>$(AssemblyVersion)</FileVersion>
+		</PropertyGroup>
+		<PropertyGroup>
+			<InformationalVersion>$([System.Version]::Parse('$(FileVersion)').ToString(3))-malys</InformationalVersion>
+			<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+		</PropertyGroup>
+	</Target>
+</Project>

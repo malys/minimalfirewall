@@ -20,6 +20,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The version comes from the latest upstream tag; the fork does not carry these tags.
+      - run: git fetch --tags https://github.com/deminimis/minimalfirewall
       - uses: jdx/mise-action@v5
       # COM reference generation requires Windows and full-framework MSBuild.
       - uses: microsoft/setup-msbuild@v2
@@ -97,6 +101,21 @@ jobs:
             --target $env:GITHUB_SHA --prerelease `
             --title "Integration build ($short)" `
             --notes "Personal build of local/integration at $env:GITHUB_SHA (upstream plus all open PRs), Release x64, checks passed in run $env:GITHUB_RUN_ID. Not an official upstream release."
+
+      # mise only sees an update when the tag changes, so each build adds its run number to the version.
+      - name: Publish the version for mise
+        if: github.ref == 'refs/heads/local/integration'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Item artifacts/publish/MinimalFirewall.exe).VersionInfo.ProductVersion
+          if ($version -notmatch '^\d+\.\d+\.\d+-malys$') { throw "Unexpected version: $version" }
+          $zip = 'artifacts/publish/minimalfirewall-windows-x64.zip'
+          Compress-Archive artifacts/publish/MinimalFirewall.exe, artifacts/publish/MinimalFirewall.Integration.cer $zip
+          gh release create "v$version.$env:GITHUB_RUN_NUMBER" $zip --target $env:GITHUB_SHA --latest `
+            --title "$version (build $env:GITHUB_RUN_NUMBER)" `
+            --notes "Personal build of local/integration at $env:GITHUB_SHA. Not an official upstream release."
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload check screenshots
         if: always()

@@ -10,6 +10,7 @@ This is [malys's working fork](https://github.com/malys/minimalfirewall) of [Min
 **The default branch is `local/integration`.** It combines the changes listed below. These changes may still be under review upstream; this branch and its builds are not official upstream releases.
 
 - **Try this fork:** download the [latest integration prerelease](https://github.com/malys/minimalfirewall/releases/tag/integration-latest). It is rebuilt when `local/integration` changes. See [integration signing](docs/integration-signing.md) for the fork's signing certificate and verification instructions.
+- **Install or update with [mise](https://mise.jdx.dev):** `mise use -g github:malys/minimalfirewall`, then `mise upgrade github:malys/minimalfirewall`. Start it with `MinimalFirewall`. Settings stay in `%LocalAppData%\MinimalFirewall` across updates. If you use the Windows service, close Minimal Firewall after an update and run `MinimalFirewall --install-service` in an administrator terminal: the service keeps its own protected copy.
 - **Use the official release:** visit [deminimis/minimalfirewall](https://github.com/deminimis/minimalfirewall/releases). The WinGet package below installs the official project, not this fork.
 
 ## Features added in this fork

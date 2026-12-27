@@ -1039,7 +1039,7 @@ namespace MinimalFirewall
                         var sysInfo = new StringBuilder();
                         sysInfo.AppendLine($"OS Version: {Environment.OSVersion}");
                         sysInfo.AppendLine($".NET Runtime: {RuntimeInformation.FrameworkDescription}");
-                        sysInfo.AppendLine($"App Version: {Assembly.GetExecutingAssembly().GetName()?.Version}");
+                        sysInfo.AppendLine($"App Version: {Application.ProductVersion}");
                         sysInfo.AppendLine($"Timestamp: {DateTime.Now}");
 
                         var sysInfoEntry = archive.CreateEntry("system_info.txt");

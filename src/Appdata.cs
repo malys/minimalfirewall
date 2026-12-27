@@ -36,6 +36,12 @@ namespace MinimalFirewall
                 return _standardAppDataDirectory;
             }
 
+            // mise installs each version in a new directory, so settings beside the EXE would be lost on update.
+            if (_exeDirectory.Contains(@"\installs\github-malys-minimalfirewall\", StringComparison.OrdinalIgnoreCase))
+            {
+                return _standardAppDataDirectory;
+            }
+
             // Default for new users.
             return _exeDirectory;
         }

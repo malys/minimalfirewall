@@ -12,7 +12,7 @@ namespace MinimalFirewall
     {
         private sealed record Entry(string Sha256, string Publisher, long Size, DateTime LastWriteUtc);
 
-        private static readonly string StorePath = Path.Combine(AppContext.BaseDirectory, "app_integrity.json");
+        private static readonly string StorePath = ConfigPathManager.GetConfigPath("app_integrity.json");
 
         // Returns one line per allowed executable whose content changed without a valid signature
         // from the same publisher, and the number of executables checked.
